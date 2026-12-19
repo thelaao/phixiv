@@ -2,6 +2,11 @@ use std::env;
 
 pub const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36";
 
+/// Maximum number of images represented by the standard embed/activity.
+/// Requests for more images (or explicit index lists) use the Discord
+/// component embed instead.
+pub const MAX_EMBED_ACTIVITY: usize = 4;
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub port: u16,
@@ -10,7 +15,6 @@ pub struct Config {
     pub provider_url: String,
     pub user_agent: String,
     pub ugoira_enabled: bool,
-    pub max_images: usize,
     pub bot_filtering: bool,
     pub thumbnail_type: Option<String>,
     pub pixiv_cookies: Vec<String>,
@@ -45,10 +49,6 @@ impl Config {
             ugoira_enabled: env::var("UGOIRA_ENABLED")
                 .map(|v| v == "true")
                 .unwrap_or(false),
-            max_images: env::var("MAX_IMAGES")
-                .ok()
-                .and_then(|value| value.parse::<usize>().ok())
-                .unwrap_or(3),
             bot_filtering: env::var("BOT_FILTERING")
                 .map(|v| v == "true")
                 .unwrap_or(false),

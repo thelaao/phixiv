@@ -1,18 +1,14 @@
 use serde_json::{json, Value};
 
 use crate::activity_id::ActivityId;
+use crate::config::MAX_EMBED_ACTIVITY;
 use crate::listing::Listing;
 
-pub fn build_activity(
-    listing: &Listing,
-    activity: ActivityId,
-    host: &str,
-    max_images: usize,
-) -> Value {
+pub fn build_activity(listing: &Listing, activity: ActivityId, host: &str) -> Value {
     let len = listing.image_proxy_urls.len();
     let last_index = len.saturating_sub(1);
     let index = (activity.index as usize).min(last_index);
-    let max_offset = max_images.saturating_sub(1);
+    let max_offset = MAX_EMBED_ACTIVITY.saturating_sub(1);
     let offset_end = (activity.offset_end as usize).min(max_offset);
     let index_end = index.saturating_add(offset_end).min(last_index);
 

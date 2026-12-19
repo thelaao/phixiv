@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>{{ title }}</title>
+    <script id="discord:component-embed" type="application/json">{{ component_json }}</script>
+    <meta property="og:site_name" content="{{ site_name }}" />
+    <meta property="og:type" content="article" />
+    <meta property="og:title" content="{{ title }} by (@{{ author_name }})" />
+    <meta property="og:description" content="{{ description }}" />
+    <meta property="og:url" content="{{ url }}" />
+{{ og_images }}
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="alternate" type="application/json+oembed" href="https://{{ host }}/e?i={{ author_id }}&n={{ author_name|urlencode_strict }}">
+    <!-- discord hack: will eventually call "/api/v1/statuses/{{ activity_id }}" -->
+    <link rel="alternate" type="application/activity+json" href="https://{{ host }}/users/{{ author_id }}/statuses/{{ activity_id }}">
+</head>
+<body>
+    <a href="{{ url }}">You should have been redirected, here is a link to the original post.</a>
+    <script type="text/javascript">
+        window.location.replace("{{ url }}")
+    </script>
+</body>
+</html>

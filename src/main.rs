@@ -31,11 +31,11 @@ use tracing_subscriber::EnvFilter;
 
 use crate::activity::build_activity;
 use crate::activity_id::ActivityId;
-use crate::config::Config;
+use crate::config::{Config, MAX_EMBED_ACTIVITY};
 use crate::error::AppError;
 use crate::extractors::{Host, UserAgent};
 use crate::listing::Listing;
-use crate::render::render_html;
+use crate::render::{render_component_html, render_html};
 use crate::state::AppState;
 use crate::text::percent_encode_component;
 use crate::upstream::fetch_ajax_illust;
@@ -58,9 +58,17 @@ async fn main() -> std::io::Result<()> {
         .route("/api/v1/statuses/{id}", get(activity_status_handler))
         .route("/artworks/{id}", get(artwork_handler))
         .route("/artworks/{id}/{image_index}", get(artwork_handler))
+        .route(
+            "/artworks/{id}/{image_index}/{embed_page}",
+            get(artwork_handler),
+        )
         .route("/{language}/artworks/{id}", get(artwork_handler))
         .route(
             "/{language}/artworks/{id}/{image_index}",
+            get(artwork_handler),
+        )
+        .route(
+            "/{language}/artworks/{id}/{image_index}/{embed_page}",
             get(artwork_handler),
         )
         .route("/i/{id}", get(artwork_handler))
@@ -177,6 +185,7 @@ async fn api_info_handler(Query(query): Query<InfoQuery>) -> Json<InfoResponse> 
 struct ArtworkQuery {
     page: Option<String>,
     tl: Option<String>,
+    p: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -186,6 +195,8 @@ struct ArtworkPath {
     id: String,
     #[serde(default)]
     image_index: Option<String>,
+    #[serde(default)]
+    embed_page: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -221,6 +232,134 @@ fn parse_image_index(input: &str) -> Result<(usize, Option<usize>), AppError> {
     Ok((start, end))
 }
 
+struct ParsedImageIndex {
+    raw_start: usize,
+    raw_end: Option<usize>,
+    list_tokens: Option<Vec<(usize, Option<usize>)>>,
+    force_component: bool,
+    requested_count: usize,
+}
+
+impl ParsedImageIndex {
+    fn default_single() -> Self {
+        Self {
+            raw_start: 0,
+            raw_end: None,
+            list_tokens: None,
+            force_component: false,
+            requested_count: 1,
+        }
+    }
+
+    fn parse(input: &str) -> Result<Self, AppError> {
+        if input.contains(',') {
+            let mut list_tokens = Vec::new();
+            let mut requested_count = 0usize;
+            let mut first_start = None;
+            for token in input.split(',') {
+                let token = token.trim();
+                if token.is_empty() {
+                    continue;
+                }
+                let (start, end) = parse_image_index(token)?;
+                if first_start.is_none() {
+                    first_start = Some(start);
+                }
+                let count = match end {
+                    Some(end) if end >= start => end.saturating_sub(start).saturating_add(1),
+                    _ => 1,
+                };
+                requested_count = requested_count.saturating_add(count);
+                list_tokens.push((start, end));
+            }
+            if list_tokens.is_empty() {
+                return Err(parse_image_index("").unwrap_err());
+            }
+            Ok(Self {
+                raw_start: first_start.unwrap_or(0),
+                raw_end: None,
+                list_tokens: Some(list_tokens),
+                force_component: true,
+                requested_count,
+            })
+        } else {
+            let (start, end) = parse_image_index(input)?;
+            let requested_count = match end {
+                Some(end) if end >= start => end.saturating_sub(start).saturating_add(1),
+                _ => 1,
+            };
+            Ok(Self {
+                raw_start: start,
+                raw_end: end,
+                list_tokens: None,
+                force_component: false,
+                requested_count,
+            })
+        }
+    }
+
+    fn uses_component_embed(&self) -> bool {
+        self.force_component || self.requested_count > MAX_EMBED_ACTIVITY
+    }
+
+    fn resolve_selected_indices(&self, len: usize) -> Vec<usize> {
+        if len == 0 {
+            return Vec::new();
+        }
+        let last = len - 1;
+        let mut indices = Vec::new();
+        let mut push_unique = |index: usize| {
+            if !indices.contains(&index) {
+                indices.push(index);
+            }
+        };
+
+        if let Some(tokens) = &self.list_tokens {
+            for &(start, end) in tokens {
+                match end {
+                    Some(end) if end >= start => {
+                        if start > len {
+                            push_unique(last);
+                        } else {
+                            let upper = end.min(len);
+                            let mut value = start;
+                            loop {
+                                push_unique(value.saturating_sub(1).min(last));
+                                if value >= upper || value == usize::MAX {
+                                    break;
+                                }
+                                value += 1;
+                            }
+                        }
+                    }
+                    _ => push_unique(start.saturating_sub(1).min(last)),
+                }
+            }
+        } else {
+            let start_index = self.raw_start.saturating_sub(1).min(last);
+            let raw_end = self.raw_end.unwrap_or(0);
+            let end_index = raw_end.saturating_sub(1).min(last).max(start_index);
+            for index in start_index..=end_index {
+                push_unique(index);
+            }
+        }
+
+        indices
+    }
+}
+
+fn parse_embed_page(value: Option<&str>) -> Result<usize, AppError> {
+    let Some(value) = value else {
+        return Ok(1);
+    };
+    let value = value
+        .strip_prefix('p')
+        .or_else(|| value.strip_prefix('P'))
+        .unwrap_or(value);
+    let page: usize = value.parse()?;
+    Ok(page.max(1))
+}
+
 fn temporary_redirect(location: &str) -> Response {
     Response::builder()
         .status(StatusCode::TEMPORARY_REDIRECT)
@@ -252,6 +391,7 @@ async fn artwork_handler(
         path.id,
         path.image_index,
         query.page,
+        path.embed_page.or(query.p),
         query.tl.is_some(),
     )
     .await
@@ -265,6 +405,7 @@ async fn artwork_embed(
     id: String,
     path_image_index: Option<String>,
     page: Option<String>,
+    embed_page: Option<String>,
     tl: bool,
 ) -> Result<Response, AppError> {
     if state.config.bot_filtering {
@@ -285,12 +426,9 @@ async fn artwork_embed(
 
     let raw_index_string = page.or(path_image_index);
     let language = language.unwrap_or_else(|| "jp".to_owned());
-    let (raw_index, raw_index_end) = match raw_index_string.as_deref() {
-        Some(value) => {
-            let (start, end) = parse_image_index(value)?;
-            (start, end)
-        }
-        None => (0, None),
+    let parsed_index = match raw_index_string.as_deref() {
+        Some(value) => ParsedImageIndex::parse(value)?,
+        None => ParsedImageIndex::default_single(),
     };
 
     let clean_id = leading_numeric(&id);
@@ -300,14 +438,29 @@ async fn artwork_embed(
         &clean_id,
         &language,
         tl,
-        raw_index,
+        parsed_index.raw_start,
         host,
         &state.config,
     )?;
+
+    if parsed_index.uses_component_embed() {
+        let selected_indices =
+            parsed_index.resolve_selected_indices(listing.image_proxy_urls.len());
+        let requested_page = parse_embed_page(embed_page.as_deref())?;
+        let html = render_component_html(
+            &listing,
+            &selected_indices,
+            requested_page,
+            host,
+            &state.config,
+        );
+        return Ok(html_response(html));
+    }
+
     let html = render_html(
         &listing,
-        Some(raw_index),
-        raw_index_end,
+        Some(parsed_index.raw_start),
+        parsed_index.raw_end,
         host,
         &state.config,
     );
@@ -326,6 +479,7 @@ async fn member_illust_handler(
         &user_agent,
         None,
         params.illust_id,
+        None,
         None,
         None,
         false,
@@ -353,7 +507,7 @@ async fn activity_status_handler(
         &host,
         &state.config,
     )?;
-    let body = build_activity(&listing, activity, &host, state.config.max_images);
+    let body = build_activity(&listing, activity, &host);
     Ok(Json(body).into_response())
 }
 
@@ -396,4 +550,24 @@ async fn redirect_fallback(
         return temporary_redirect(&state.config.provider_url);
     }
     temporary_redirect(&format!("https://www.pixiv.net{path_and_query}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn comma_index_lists_skip_empty_tokens() {
+        for input in ["1,3,", "1,,3", "1, , 3", ",1,3,", "1,3"] {
+            let parsed = ParsedImageIndex::parse(input).unwrap();
+            assert!(parsed.uses_component_embed());
+            assert_eq!(
+                parsed.resolve_selected_indices(5),
+                vec![0, 2],
+                "input={input}"
+            );
+        }
+        assert!(ParsedImageIndex::parse(",,").is_err());
+        assert!(ParsedImageIndex::parse("").is_err());
+    }
 }
