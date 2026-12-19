@@ -44,7 +44,7 @@ impl Config {
                 .unwrap_or_else(|_| "https://i.pximg.net/".to_owned()),
             provider_name: env::var("PROVIDER_NAME").unwrap_or_else(|_| "phixiv".to_owned()),
             provider_url: env::var("PROVIDER_URL")
-                .unwrap_or_else(|_| "https://github.com/HazelTheWitch/phixiv".to_owned()),
+                .unwrap_or_else(|_| "https://github.com/thelaao/phixiv".to_owned()),
             user_agent: env::var("USER_AGENT").unwrap_or_else(|_| DEFAULT_USER_AGENT.to_owned()),
             ugoira_enabled: env::var("UGOIRA_ENABLED")
                 .map(|v| v == "true")
