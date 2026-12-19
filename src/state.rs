@@ -1,21 +1,58 @@
-use reqwest::Client;
-use std::env;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-#[derive(Clone)]
-pub struct PhixivState {
-    pub client: Client,
+use cached::ShardedLruCache;
+use reqwest::Client;
+
+use crate::config::Config;
+
+pub const CACHE_CAPACITY: usize = 1024;
+
+#[derive(Clone, Debug)]
+pub struct CachedUpstream {
+    pub status: u16,
+    pub body: Vec<u8>,
 }
 
-impl PhixivState {
-    pub async fn login() -> anyhow::Result<Self> {
-        let verbose = env::var("TRACE_CLIENT_NETWORK")
-            .unwrap_or_else(|_| String::from("false"))
-            == "true";
+pub struct AppState {
+    pub config: Config,
+    pub client: Client,
+    pub cache: ShardedLruCache<(String, String), CachedUpstream>,
+    cookie_cursor: AtomicUsize,
+}
 
+impl AppState {
+    pub fn new(config: Config) -> Self {
         let client = Client::builder()
-            .connection_verbose(verbose)
-            .build()?;
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("failed to construct HTTP client");
 
-        Ok(Self { client })
+        Self {
+            config,
+            client,
+            // In-memory bounded LRU cache from the `cached` crate. Keys are
+            // only (clean illust id, language).
+            cache: ShardedLruCache::new(CACHE_CAPACITY),
+            cookie_cursor: AtomicUsize::new(0),
+        }
+    }
+
+    pub fn pick_pixiv_cookie(&self) -> Option<&str> {
+        let entries = &self.config.pixiv_cookies;
+        if entries.is_empty() {
+            return None;
+        }
+        if entries.len() == 1 {
+            return Some(entries[0].as_str());
+        }
+
+        let counter = self.cookie_cursor.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.subsec_nanos() as usize)
+            .unwrap_or(0);
+        let index = nanos.wrapping_add(counter) % entries.len();
+        Some(entries[index].as_str())
     }
 }

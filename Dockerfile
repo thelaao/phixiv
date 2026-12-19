@@ -1,13 +1,24 @@
-FROM rust:latest as builder
+FROM rust:1-bookworm AS builder
 
 WORKDIR /usr/src/phixiv
-COPY . .
-RUN cargo install --path .
 
-FROM debian:bookworm-slim
+COPY Cargo.toml Cargo.lock ./
+COPY src ./src
+COPY templates ./templates
 
-RUN apt-get update && apt-get install -y openssl ca-certificates
+RUN cargo build --release --locked
 
-COPY --from=builder /usr/local/cargo/bin/phixiv /usr/local/bin/phixiv
+FROM debian:bookworm-slim AS runtime
 
-CMD [ "phixiv" ]
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=builder /usr/src/phixiv/target/release/phixiv /usr/local/bin/phixiv
+
+ENV PORT=3000
+ENV RUST_LOG=info
+
+EXPOSE 3000
+
+CMD ["phixiv"]
