@@ -6,7 +6,7 @@ use crate::listing::Listing;
 use crate::text::{escape_html, extract_inner_text, percent_encode_component};
 
 const COMPONENT_EMBED_MAX_BYTES: usize = 3000;
-const COMPONENT_GALLERY_PAGE_SIZE: usize = 10;
+const COMPONENT_GALLERY_MAX_ITEMS: usize = 10;
 const COMPONENT_ACCENT_COLOR: u32 = 0x0096FA;
 
 fn build_description(listing: &Listing, host: &str) -> String {
@@ -96,38 +96,20 @@ pub fn render_html(
 pub fn render_component_html(
     listing: &Listing,
     selected_indices: &[usize],
-    requested_page: usize,
     host: &str,
     config: &Config,
 ) -> String {
-    let total_pages = selected_indices
-        .len()
-        .div_ceil(COMPONENT_GALLERY_PAGE_SIZE)
-        .max(1);
-    let page = requested_page.clamp(1, total_pages);
-    let page_start = (page - 1) * COMPONENT_GALLERY_PAGE_SIZE;
-    let page_end = (page_start + COMPONENT_GALLERY_PAGE_SIZE).min(selected_indices.len());
-    let page_indices = if page_start < selected_indices.len() {
-        &selected_indices[page_start..page_end]
-    } else {
-        &[][..]
-    };
+    let gallery_indices =
+        &selected_indices[..selected_indices.len().min(COMPONENT_GALLERY_MAX_ITEMS)];
 
     let description = build_description(listing, host);
 
-    let page_image_urls: Vec<String> = page_indices
+    let gallery_image_urls: Vec<String> = gallery_indices
         .iter()
         .filter_map(|&index| listing.image_proxy_urls.get(index).cloned())
         .collect();
 
-    let component_json = build_component_json(
-        listing,
-        &page_image_urls,
-        page,
-        total_pages,
-        &description,
-        config,
-    );
+    let component_json = build_component_json(listing, &gallery_image_urls, &description, config);
 
     let og_images = selected_indices
         .iter()
@@ -141,7 +123,7 @@ pub fn render_component_html(
         .collect::<Vec<_>>()
         .join("\n");
 
-    let image_proxy_url = page_image_urls
+    let image_proxy_url = gallery_image_urls
         .first()
         .or_else(|| {
             selected_indices
@@ -178,9 +160,7 @@ pub fn render_component_html(
 
 fn build_component_json(
     listing: &Listing,
-    page_image_urls: &[String],
-    page: usize,
-    total_pages: usize,
+    gallery_image_urls: &[String],
     description: &str,
     config: &Config,
 ) -> String {
@@ -200,27 +180,14 @@ fn build_component_json(
         )
     };
     let footer = format!("-# {}", config.provider_name);
-    let page_text = if total_pages > 1 {
-        let other_page = if page < total_pages {
-            page + 1
-        } else {
-            page.saturating_sub(1).max(1)
-        };
-        Some(format!(
-            "-# Page {}/{} - add /p{} to the link to see others",
-            page, total_pages, other_page
-        ))
-    } else {
-        None
-    };
 
-    let mut items: Vec<Value> = page_image_urls
+    let mut items: Vec<Value> = gallery_image_urls
         .iter()
         .map(|url| json!({ "media": { "url": url } }))
         .collect();
 
     let serialize = |items: &[Value], description: Option<&str>, footer: Option<&str>| {
-        serialize_component_payload(&header, description, items, page_text.as_deref(), footer)
+        serialize_component_payload(&header, description, items, footer)
     };
 
     let description = Some(description);
@@ -259,7 +226,6 @@ fn serialize_component_payload(
     header: &str,
     description: Option<&str>,
     items: &[Value],
-    page_text: Option<&str>,
     footer: Option<&str>,
 ) -> String {
     let mut components = Vec::new();
@@ -269,9 +235,6 @@ fn serialize_component_payload(
     }
     if !items.is_empty() {
         components.push(json!({ "type": 12, "items": items }));
-    }
-    if let Some(page_text) = page_text {
-        components.push(json!({ "type": 10, "content": page_text }));
     }
     if let Some(footer) = footer {
         components.push(json!({ "type": 10, "content": footer }));
@@ -317,7 +280,7 @@ mod tests {
             port: 3000,
             pximg_base: "http://127.0.0.1:4010/".to_owned(),
             provider_name: "phixiv".to_owned(),
-            provider_url: "https://github.com/HazelTheWitch/phixiv".to_owned(),
+            provider_url: "https://github.com/thelaao/phixiv".to_owned(),
             user_agent: "test".to_owned(),
             ugoira_enabled: true,
             bot_filtering: false,
@@ -357,32 +320,26 @@ mod tests {
     }
 
     #[test]
-    fn component_embed_paginates_gallery_by_ten() {
+    fn component_embed_caps_gallery_at_ten_items() {
         let listing = test_listing(13, "desc");
         let indices: Vec<usize> = (0..13).collect();
         let config = test_config();
 
-        let page1 = render_component_html(&listing, &indices, 1, "localhost:3000", &config);
-        let (raw1, json1) = extract_component_payload(&page1);
-        assert!(raw1.len() <= 3000);
-        let comps1 = json1["component"]["components"].as_array().unwrap();
-        assert_eq!(comps1[2]["type"], 12);
-        assert_eq!(comps1[2]["items"].as_array().unwrap().len(), 10);
-        assert!(page1.contains("Page 1/2 - add /p2"));
-
-        let page2 = render_component_html(&listing, &indices, 2, "localhost:3000", &config);
-        let (raw2, json2) = extract_component_payload(&page2);
-        assert!(raw2.len() <= 3000);
-        let comps2 = json2["component"]["components"].as_array().unwrap();
-        assert_eq!(comps2[2]["items"].as_array().unwrap().len(), 3);
-        assert!(page2.contains("Page 2/2 - add /p1"));
+        let html = render_component_html(&listing, &indices, "localhost:3000", &config);
+        let (raw, json) = extract_component_payload(&html);
+        assert!(raw.len() <= 3000);
+        let comps = json["component"]["components"].as_array().unwrap();
+        assert_eq!(comps[2]["type"], 12);
+        assert_eq!(comps[2]["items"].as_array().unwrap().len(), 10);
+        assert!(!html.contains("Page 1/"));
+        assert!(!html.contains("add /p"));
     }
 
     #[test]
     fn component_embed_header_links_title_and_author() {
         let listing = test_listing(5, "desc");
         let indices: Vec<usize> = (0..5).collect();
-        let html = render_component_html(&listing, &indices, 1, "localhost:3000", &test_config());
+        let html = render_component_html(&listing, &indices, "localhost:3000", &test_config());
         let (_, json) = extract_component_payload(&html);
         let header = json["component"]["components"][0]["content"]
             .as_str()
@@ -397,7 +354,7 @@ mod tests {
     fn component_embed_stays_under_discord_payload_limit_and_escapes_html() {
         let listing = test_listing(10, &"long description ".repeat(500));
         let indices: Vec<usize> = (0..10).collect();
-        let html = render_component_html(&listing, &indices, 1, "localhost:3000", &test_config());
+        let html = render_component_html(&listing, &indices, "localhost:3000", &test_config());
         let (raw, json) = extract_component_payload(&html);
         assert!(raw.len() <= 3000);
         assert_eq!(json["component"]["type"], 17);

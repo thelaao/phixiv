@@ -58,17 +58,9 @@ async fn main() -> std::io::Result<()> {
         .route("/api/v1/statuses/{id}", get(activity_status_handler))
         .route("/artworks/{id}", get(artwork_handler))
         .route("/artworks/{id}/{image_index}", get(artwork_handler))
-        .route(
-            "/artworks/{id}/{image_index}/{embed_page}",
-            get(artwork_handler),
-        )
         .route("/{language}/artworks/{id}", get(artwork_handler))
         .route(
             "/{language}/artworks/{id}/{image_index}",
-            get(artwork_handler),
-        )
-        .route(
-            "/{language}/artworks/{id}/{image_index}/{embed_page}",
             get(artwork_handler),
         )
         .route("/i/{id}", get(artwork_handler))
@@ -185,7 +177,6 @@ async fn api_info_handler(Query(query): Query<InfoQuery>) -> Json<InfoResponse> 
 struct ArtworkQuery {
     page: Option<String>,
     tl: Option<String>,
-    p: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -195,8 +186,6 @@ struct ArtworkPath {
     id: String,
     #[serde(default)]
     image_index: Option<String>,
-    #[serde(default)]
-    embed_page: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -355,18 +344,6 @@ impl ParsedImageIndex {
     }
 }
 
-fn parse_embed_page(value: Option<&str>) -> Result<usize, AppError> {
-    let Some(value) = value else {
-        return Ok(1);
-    };
-    let value = value
-        .strip_prefix('p')
-        .or_else(|| value.strip_prefix('P'))
-        .unwrap_or(value);
-    let page: usize = value.parse()?;
-    Ok(page.max(1))
-}
-
 fn temporary_redirect(location: &str) -> Response {
     Response::builder()
         .status(StatusCode::TEMPORARY_REDIRECT)
@@ -398,7 +375,6 @@ async fn artwork_handler(
         path.id,
         path.image_index,
         query.page,
-        path.embed_page.or(query.p),
         query.tl.is_some(),
     )
     .await
@@ -412,7 +388,6 @@ async fn artwork_embed(
     id: String,
     path_image_index: Option<String>,
     page: Option<String>,
-    embed_page: Option<String>,
     tl: bool,
 ) -> Result<Response, AppError> {
     if state.config.bot_filtering {
@@ -453,14 +428,7 @@ async fn artwork_embed(
     if parsed_index.uses_component_embed() {
         let selected_indices =
             parsed_index.resolve_selected_indices(listing.image_proxy_urls.len());
-        let requested_page = parse_embed_page(embed_page.as_deref())?;
-        let html = render_component_html(
-            &listing,
-            &selected_indices,
-            requested_page,
-            host,
-            &state.config,
-        );
+        let html = render_component_html(&listing, &selected_indices, host, &state.config);
         return Ok(html_response(html));
     }
 
@@ -486,7 +454,6 @@ async fn member_illust_handler(
         &user_agent,
         None,
         params.illust_id,
-        None,
         None,
         None,
         false,
@@ -576,6 +543,23 @@ mod tests {
         }
         assert!(ParsedImageIndex::parse(",,").is_err());
         assert!(ParsedImageIndex::parse("").is_err());
+    }
+
+    #[test]
+    fn standard_and_component_ranges_select_expected_images() {
+        let first = ParsedImageIndex::parse("1-10").unwrap();
+        assert!(first.uses_component_embed());
+        assert_eq!(
+            first.resolve_selected_indices(20),
+            (0..10).collect::<Vec<_>>()
+        );
+
+        let second = ParsedImageIndex::parse("11-20").unwrap();
+        assert!(second.uses_component_embed());
+        assert_eq!(
+            second.resolve_selected_indices(20),
+            (10..20).collect::<Vec<_>>()
+        );
     }
 
     #[test]
