@@ -1,8 +1,3 @@
 /target
-Cargo.lock
-*.bak
-commands.txt
 .env
 .vscode
-
-*.service
