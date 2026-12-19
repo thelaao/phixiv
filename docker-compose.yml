@@ -1,0 +1,25 @@
+services:
+  phixiv:
+    image: ghcr.io/thelaao/phixiv:latest
+    pull_policy: always
+    restart: unless-stopped
+    environment:
+      - RUST_LOG=info
+      - BOT_FILTERING=true
+      - ENVIRONMENT=production
+      - PROVIDER_NAME=https://github.com/thelaao/phixiv
+      - PROVIDER_URL=https://github.com/thelaao/phixiv
+      - UGOIRA_ENABLED=true
+      - PXIMG_BASE=http://proxy:3000/i/
+      # - PIXIV_COOKIE=your_cookie
+
+  proxy:
+    image: ghcr.io/thelaao/phixiv-proxy:latest
+    pull_policy: always
+    restart: unless-stopped
+    environment:
+      - ALLOWED_PREFIXES=c/600x1200_90/img-master,img-original,c/240x240/img-master,user-profile,img-master,c/768x1200_80/img-master
+      - UGOIRA_DURATION=0
+      - UGOIRA_FRAMES=300
+      - UGOIRA_MIN_DURATION=10000
+      # - PIXIV_COOKIE=your_cookie
