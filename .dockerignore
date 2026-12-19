@@ -1,3 +1,7 @@
 target
 .git
 .env
+Dockerfile
+docker-compose.yml
+.dockerignore
+README.md
