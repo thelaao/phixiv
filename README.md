@@ -1,6 +1,6 @@
 # phixiv
 
-[pixiv](https://www.pixiv.net/) embed fixer written in Rust.
+[pixiv](https://www.pixiv.net/) embed fixer written in Rust. If you run into any issues or have any suggestions to make this service better, please feel free to [open an issue](https://github.com/thelaao/phixiv/issues/new).
 
 Replace `pixiv` with `phixiv` or `ppxiv` in a Pixiv link to get working previews in apps like Discord and Telegram.
 
