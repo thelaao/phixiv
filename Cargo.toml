@@ -4,11 +4,13 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+askama = "0.16.1"
 axum = "0.8"
 bytes = "1"
 cached = "4.2.0"
 chrono = "0.4"
 dotenvy = "0.15"
+futures-util = { version = "0.3", default-features = false, features = ["alloc", "std"] }
 isbot = "0.1"
 percent-encoding = "2"
 regex = "1"
@@ -16,7 +18,8 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal"] }
-tower-http = { version = "0.6", features = ["trace"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["normalize-path", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"

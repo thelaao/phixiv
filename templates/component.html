@@ -3,13 +3,13 @@
 <head>
     <meta charset="UTF-8">
     <title>{{ title }}</title>
-    <script id="discord:component-embed" type="application/json">{{ component_json }}</script>
+    <script id="discord:component-embed" type="application/json">{{ component_json|safe }}</script>
     <meta property="og:site_name" content="{{ site_name }}" />
     <meta property="og:type" content="article" />
     <meta property="og:title" content="{{ title }} by (@{{ author_name }})" />
     <meta property="og:description" content="{{ description }}" />
     <meta property="og:url" content="{{ url }}" />
-{{ og_images }}
+{{ og_images|safe }}
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="alternate" type="application/json+oembed" href="https://{{ host }}/e?i={{ author_id }}&n={{ author_name|urlencode_strict }}">
     <!-- discord hack: will eventually call "/api/v1/statuses/{{ activity_id }}" -->

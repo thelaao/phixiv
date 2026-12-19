@@ -7,7 +7,7 @@ services:
       - RUST_LOG=info
       - BOT_FILTERING=true
       - ENVIRONMENT=production
-      - PROVIDER_NAME=https://github.com/thelaao/phixiv
+      - PROVIDER_NAME=phixiv
       - PROVIDER_URL=https://github.com/thelaao/phixiv
       - UGOIRA_ENABLED=true
       - PXIMG_BASE=http://proxy:3000/i/

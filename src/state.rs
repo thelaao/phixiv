@@ -24,7 +24,6 @@ pub struct AppState {
 impl AppState {
     pub fn new(config: Config) -> Self {
         let client = Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("failed to construct HTTP client");
 

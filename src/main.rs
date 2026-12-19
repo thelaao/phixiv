@@ -13,19 +13,23 @@ use std::sync::Arc;
 
 use axum::{
     body::Body,
-    extract::{OriginalUri, Path, Query, State},
+    extract::{OriginalUri, Path, Query, Request, State},
     http::{
         header::{CACHE_CONTROL, LOCATION, USER_AGENT},
         HeaderValue, StatusCode,
     },
     response::{Html, IntoResponse, Response},
     routing::get,
-    Json, Router,
+    Json, Router, ServiceExt,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
-use tower_http::trace::{DefaultMakeSpan, DefaultOnResponse, TraceLayer};
+use tower::ServiceBuilder;
+use tower_http::{
+    normalize_path::NormalizePathLayer,
+    trace::{DefaultMakeSpan, DefaultOnResponse, TraceLayer},
+};
 use tracing::Level;
 use tracing_subscriber::EnvFilter;
 
@@ -74,12 +78,17 @@ async fn main() -> std::io::Result<()> {
         )
         .with_state(state);
 
+    // Normalize paths before routing so trailing slashes still match routes.
+    let app = ServiceBuilder::new()
+        .layer(NormalizePathLayer::trim_trailing_slash())
+        .service(app);
+
     let listener = match TcpListener::bind(format!("[::]:{port}")).await {
         Ok(listener) => listener,
         Err(_) => TcpListener::bind(format!("0.0.0.0:{port}")).await?,
     };
 
-    axum::serve(listener, app)
+    axum::serve(listener, ServiceExt::<Request>::into_make_service(app))
         .with_graceful_shutdown(shutdown_signal())
         .await
 }
@@ -425,7 +434,7 @@ async fn artwork_embed(
         &state.config,
     )?;
 
-    if parsed_index.uses_component_embed() {
+    if parsed_index.uses_component_embed() && !listing.is_ugoira {
         let selected_indices =
             parsed_index.resolve_selected_indices(listing.image_proxy_urls.len());
         let html = render_component_html(&listing, &selected_indices, host, &state.config);
@@ -503,12 +512,20 @@ async fn proxy_handler(
 
     let status = StatusCode::from_u16(response.status().as_u16())
         .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    let bytes = response.bytes().await?;
+
+    let body_stream = futures_util::stream::unfold(Some(response), |state| async move {
+        let mut response = state?;
+        match response.chunk().await {
+            Ok(Some(chunk)) => Some((Ok(chunk), Some(response))),
+            Ok(None) => None,
+            Err(error) => Some((Err(error), None)),
+        }
+    });
 
     Response::builder()
         .status(status)
         .header(CACHE_CONTROL, "public, max-age=86400")
-        .body(Body::from(bytes))
+        .body(Body::from_stream(body_stream))
         .map_err(|error| AppError::msg(error.to_string()))
 }
 

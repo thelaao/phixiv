@@ -1,13 +1,58 @@
+use askama::Template;
 use serde_json::{json, Value};
 
 use crate::activity_id::ActivityId;
 use crate::config::{Config, MAX_EMBED_ACTIVITY};
 use crate::listing::Listing;
-use crate::text::{escape_html, extract_inner_text, percent_encode_component};
+use crate::text::{escape_html, extract_inner_text};
 
 const COMPONENT_EMBED_MAX_BYTES: usize = 3000;
 const COMPONENT_GALLERY_MAX_ITEMS: usize = 10;
 const COMPONENT_ACCENT_COLOR: u32 = 0x0096FA;
+
+#[derive(Template)]
+#[template(path = "artwork.html")]
+struct ArtworkTemplate<'a> {
+    title: &'a str,
+    site_name: &'a str,
+    author_name: &'a str,
+    description: &'a str,
+    url: &'a str,
+    image_proxy_url: &'a str,
+    alt_text: &'a str,
+    host: &'a str,
+    author_id: &'a str,
+    activity_id: u64,
+}
+
+#[derive(Template)]
+#[template(path = "ugoira.html")]
+struct UgoiraTemplate<'a> {
+    title: &'a str,
+    site_name: &'a str,
+    author_name: &'a str,
+    description: &'a str,
+    url: &'a str,
+    image_proxy_url: &'a str,
+    host: &'a str,
+    author_id: &'a str,
+    activity_id: u64,
+}
+
+#[derive(Template)]
+#[template(path = "component.html")]
+struct ComponentTemplate<'a> {
+    title: &'a str,
+    site_name: &'a str,
+    author_name: &'a str,
+    description: &'a str,
+    url: &'a str,
+    og_images: &'a str,
+    component_json: &'a str,
+    host: &'a str,
+    author_id: &'a str,
+    activity_id: u64,
+}
 
 fn build_description(listing: &Listing, host: &str) -> String {
     let description_text = if host.starts_with("c.") {
@@ -70,27 +115,36 @@ pub fn render_html(
     let activity_id = activity_id_for(listing, idx, idx_end);
     let description = build_description(listing, host);
 
-    let template = if listing.is_ugoira {
-        include_str!("../templates/ugoira.html")
+    if listing.is_ugoira {
+        UgoiraTemplate {
+            title: &listing.title,
+            site_name: &config.provider_name,
+            author_name: &listing.author_name,
+            description: &description,
+            url: &listing.url,
+            image_proxy_url: &image_proxy_url,
+            host,
+            author_id: &listing.author_id,
+            activity_id,
+        }
+        .render()
+        .expect("failed to render ugoira template")
     } else {
-        include_str!("../templates/artwork.html")
-    };
-
-    template
-        .replace(
-            "{{ author_name|urlencode_strict }}",
-            &percent_encode_component(&listing.author_name),
-        )
-        .replace("{{ title }}", &escape_html(&listing.title))
-        .replace("{{ site_name }}", &escape_html(&config.provider_name))
-        .replace("{{ author_name }}", &escape_html(&listing.author_name))
-        .replace("{{ description }}", &escape_html(&description))
-        .replace("{{ url }}", &escape_html(&listing.url))
-        .replace("{{ image_proxy_url }}", &escape_html(&image_proxy_url))
-        .replace("{{ alt_text }}", &escape_html(&listing.tag_string))
-        .replace("{{ host }}", &escape_html(host))
-        .replace("{{ author_id }}", &escape_html(&listing.author_id))
-        .replace("{{ activity_id }}", &activity_id.to_string())
+        ArtworkTemplate {
+            title: &listing.title,
+            site_name: &config.provider_name,
+            author_name: &listing.author_name,
+            description: &description,
+            url: &listing.url,
+            image_proxy_url: &image_proxy_url,
+            alt_text: &listing.tag_string,
+            host,
+            author_id: &listing.author_id,
+            activity_id,
+        }
+        .render()
+        .expect("failed to render artwork template")
+    }
 }
 
 pub fn render_component_html(
@@ -99,6 +153,10 @@ pub fn render_component_html(
     host: &str,
     config: &Config,
 ) -> String {
+    if listing.is_ugoira {
+        return render_html(listing, Some(0), Some(0), host, config);
+    }
+
     let gallery_indices =
         &selected_indices[..selected_indices.len().min(COMPONENT_GALLERY_MAX_ITEMS)];
 
@@ -111,9 +169,8 @@ pub fn render_component_html(
 
     let component_json = build_component_json(listing, &gallery_image_urls, &description, config);
 
-    let og_images = selected_indices
+    let og_images = gallery_image_urls
         .iter()
-        .filter_map(|&index| listing.image_proxy_urls.get(index))
         .map(|url| {
             format!(
                 r#"    <meta property="og:image" content="{}" />"#,
@@ -123,39 +180,24 @@ pub fn render_component_html(
         .collect::<Vec<_>>()
         .join("\n");
 
-    let image_proxy_url = gallery_image_urls
-        .first()
-        .or_else(|| {
-            selected_indices
-                .first()
-                .and_then(|&index| listing.image_proxy_urls.get(index))
-        })
-        .cloned()
-        .unwrap_or_default();
-
     let first_index = selected_indices.first().copied().unwrap_or(0);
     let last_index = selected_indices.last().copied().unwrap_or(first_index);
     let activity_id = activity_id_for(listing, first_index, last_index);
 
-    let template = include_str!("../templates/component.html");
-
-    template
-        .replace(
-            "{{ author_name|urlencode_strict }}",
-            &percent_encode_component(&listing.author_name),
-        )
-        .replace("{{ title }}", &escape_html(&listing.title))
-        .replace("{{ site_name }}", &escape_html(&config.provider_name))
-        .replace("{{ author_name }}", &escape_html(&listing.author_name))
-        .replace("{{ description }}", &escape_html(&description))
-        .replace("{{ url }}", &escape_html(&listing.url))
-        .replace("{{ image_proxy_url }}", &escape_html(&image_proxy_url))
-        .replace("{{ alt_text }}", &escape_html(&listing.tag_string))
-        .replace("{{ host }}", &escape_html(host))
-        .replace("{{ author_id }}", &escape_html(&listing.author_id))
-        .replace("{{ activity_id }}", &activity_id.to_string())
-        .replace("{{ og_images }}", &og_images)
-        .replace("{{ component_json }}", &component_json)
+    ComponentTemplate {
+        title: &listing.title,
+        site_name: &config.provider_name,
+        author_name: &listing.author_name,
+        description: &description,
+        url: &listing.url,
+        og_images: &og_images,
+        component_json: &component_json,
+        host,
+        author_id: &listing.author_id,
+        activity_id,
+    }
+    .render()
+    .expect("failed to render component template")
 }
 
 fn build_component_json(
@@ -331,8 +373,55 @@ mod tests {
         let comps = json["component"]["components"].as_array().unwrap();
         assert_eq!(comps[2]["type"], 12);
         assert_eq!(comps[2]["items"].as_array().unwrap().len(), 10);
+        assert_eq!(html.matches(r#"property="og:image""#).count(), 10);
         assert!(!html.contains("Page 1/"));
         assert!(!html.contains("add /p"));
+    }
+
+    #[test]
+    fn template_values_are_not_reinterpreted_as_placeholders() {
+        let mut listing = test_listing(
+            5,
+            "desc {{ title }} {{ url }} {{ image_proxy_url }} {{ og_images }} {{ component_json }}",
+        );
+        listing.title = "Title {{ site_name }}".to_owned();
+        listing.author_name = "Author {{ author_id }}".to_owned();
+
+        let standard = render_html(&listing, Some(1), None, "localhost:3000", &test_config());
+        assert!(standard.contains(
+            "content=\"desc {{ title }} {{ url }} {{ image_proxy_url }} {{ og_images }} {{ component_json }}"
+        ));
+        assert!(standard.contains("<title>Title {{ site_name }}</title>"));
+
+        let component = render_component_html(&listing, &[0, 1], "localhost:3000", &test_config());
+        let description_line = component
+            .lines()
+            .find(|line| line.contains(r#"property="og:description""#))
+            .unwrap();
+        assert!(description_line.contains(
+            "{{ title }} {{ url }} {{ image_proxy_url }} {{ og_images }} {{ component_json }}"
+        ));
+        assert_eq!(description_line.matches("<meta").count(), 1);
+        assert!(!description_line.contains("https://example.test/i/img_0.jpg"));
+    }
+
+    #[test]
+    fn component_embed_uses_ugoira_template() {
+        let mut listing = test_listing(2, "desc");
+        listing.is_ugoira = true;
+        listing.image_proxy_urls = vec![
+            "https://example.test/i/ugoira/1.mp4".to_owned(),
+            "https://example.test/i/img_1.jpg".to_owned(),
+        ];
+
+        let html = render_component_html(&listing, &[0, 1], "localhost:3000", &test_config());
+        assert!(html.contains(
+            r#"<meta property="og:video" content="https://example.test/i/ugoira/1.mp4" />"#
+        ));
+        assert!(!html.contains("discord:component-embed"));
+        assert!(
+            !html.contains(r#"property="og:image" content="https://example.test/i/ugoira/1.mp4""#)
+        );
     }
 
     #[test]
