@@ -208,6 +208,13 @@ fn leading_numeric(input: &str) -> String {
     input.chars().take_while(|ch| ch.is_ascii_digit()).collect()
 }
 
+/// Extract the first requested image index for redirect fragments, e.g.
+/// `1,3,2` -> `1`, `1-4` -> `1`.
+fn first_image_index(value: &str) -> Option<usize> {
+    let token = value.split(',').next()?.trim();
+    leading_numeric(token).parse::<usize>().ok()
+}
+
 fn parse_image_index(input: &str) -> Result<(usize, Option<usize>), AppError> {
     let bytes = input.as_bytes();
     let mut pos = 0usize;
@@ -416,9 +423,9 @@ async fn artwork_embed(
                 .map(|language| format!("/{language}"))
                 .unwrap_or_default();
             let mut location = format!("https://www.pixiv.net{prefix}/artworks/{id}");
-            if let Some(raw_index) = path_image_index.as_deref() {
+            if let Some(raw_index) = path_image_index.as_deref().and_then(first_image_index) {
                 location.push('#');
-                location.push_str(raw_index);
+                location.push_str(&raw_index.to_string());
             }
             return Ok(temporary_redirect(&location));
         }
@@ -569,5 +576,13 @@ mod tests {
         }
         assert!(ParsedImageIndex::parse(",,").is_err());
         assert!(ParsedImageIndex::parse("").is_err());
+    }
+
+    #[test]
+    fn redirect_fragment_uses_first_image_index() {
+        assert_eq!(first_image_index("1,3,2"), Some(1));
+        assert_eq!(first_image_index("1-4"), Some(1));
+        assert_eq!(first_image_index(" 2, 4"), Some(2));
+        assert_eq!(first_image_index("abc"), None);
     }
 }
