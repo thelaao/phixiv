@@ -323,6 +323,7 @@ mod tests {
             pximg_base: "http://127.0.0.1:4010/".to_owned(),
             provider_name: "phixiv".to_owned(),
             provider_url: "https://github.com/thelaao/phixiv".to_owned(),
+            home_redirect: None,
             user_agent: "test".to_owned(),
             ugoira_enabled: true,
             bot_filtering: false,

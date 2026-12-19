@@ -538,7 +538,12 @@ async fn redirect_fallback(
         .map(|value| value.as_str())
         .unwrap_or("/");
     if uri.path() == "/" {
-        return temporary_redirect(&state.config.provider_url);
+        let target = state
+            .config
+            .home_redirect
+            .as_deref()
+            .unwrap_or(&state.config.provider_url);
+        return temporary_redirect(target);
     }
     temporary_redirect(&format!("https://www.pixiv.net{path_and_query}"))
 }

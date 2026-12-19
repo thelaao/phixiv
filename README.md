@@ -96,7 +96,7 @@ phixiv supports two preview styles:
 | `GET /api/v1/statuses/:id` | Returns Mastodon/ActivityPub-style status JSON with selected media attachments |
 | `GET /api/info` | Deprecated; returns a message pointing users to the Pixiv API |
 
-Unmatched routes redirect to Pixiv with HTTP `307`. The root path `/` redirects to `PROVIDER_URL`.
+Unmatched routes redirect to Pixiv with HTTP `307`. The root path `/` redirects to `HOME_REDIRECT` when set, otherwise `PROVIDER_URL`.
 
 ### Caching
 
@@ -109,7 +109,8 @@ Raw Pixiv AJAX responses are cached in memory using the `cached` crate with an L
 | `PORT` | `3000` | Listen port |
 | `PXIMG_BASE` | `https://i.pximg.net/` | Upstream base URL for the image proxy |
 | `PROVIDER_NAME` | `phixiv` | Provider name shown in embeds |
-| `PROVIDER_URL` | `https://github.com/thelaao/phixiv` | Redirect target for `/` |
+| `PROVIDER_URL` | `https://github.com/thelaao/phixiv` | Default redirect target for `/` |
+| `HOME_REDIRECT` | unset | Optional redirect target for `/` (overrides `PROVIDER_URL`) |
 | `USER_AGENT` | Chrome desktop UA | User-Agent for Pixiv AJAX requests |
 | `UGOIRA_ENABLED` | `false` | Set to `true` to expose ugoira MP4 URLs |
 | `BOT_FILTERING` | `false` | Set to `true` to redirect non-bot User-Agents on artwork routes to Pixiv |

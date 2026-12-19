@@ -13,6 +13,7 @@ pub struct Config {
     pub pximg_base: String,
     pub provider_name: String,
     pub provider_url: String,
+    pub home_redirect: Option<String>,
     pub user_agent: String,
     pub ugoira_enabled: bool,
     pub bot_filtering: bool,
@@ -45,6 +46,10 @@ impl Config {
             provider_name: env::var("PROVIDER_NAME").unwrap_or_else(|_| "phixiv".to_owned()),
             provider_url: env::var("PROVIDER_URL")
                 .unwrap_or_else(|_| "https://github.com/thelaao/phixiv".to_owned()),
+            home_redirect: env::var("HOME_REDIRECT")
+                .ok()
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty()),
             user_agent: env::var("USER_AGENT").unwrap_or_else(|_| DEFAULT_USER_AGENT.to_owned()),
             ugoira_enabled: env::var("UGOIRA_ENABLED")
                 .map(|v| v == "true")
