@@ -184,10 +184,20 @@ fn build_component_json(
     description: &str,
     config: &Config,
 ) -> String {
+    let title_link = format!(
+        "**[{}]({})**",
+        escape_markdown_link_text(&listing.title),
+        listing.url
+    );
     let header = if listing.author_name.is_empty() {
-        format!("**{}**", listing.title)
+        title_link
     } else {
-        format!("**{}** by {}", listing.title, listing.author_name)
+        format!(
+            "{} by [{}](https://www.pixiv.net/users/{})",
+            title_link,
+            escape_markdown_link_text(&listing.author_name),
+            listing.author_id
+        )
     };
     let footer = format!("-# {}", config.provider_name);
     let page_text = if total_pages > 1 {
@@ -278,6 +288,17 @@ fn serialize_component_payload(
     escape_json_for_script(&serde_json::to_string(&payload).unwrap())
 }
 
+fn escape_markdown_link_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        if matches!(ch, '\\' | '[' | ']' | '(' | ')' | '*') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
 fn escape_json_for_script(json: &str) -> String {
     json.replace('<', "\\u003c")
         .replace('>', "\\u003e")
@@ -355,6 +376,21 @@ mod tests {
         let comps2 = json2["component"]["components"].as_array().unwrap();
         assert_eq!(comps2[2]["items"].as_array().unwrap().len(), 3);
         assert!(page2.contains("Page 2/2 - add /p1"));
+    }
+
+    #[test]
+    fn component_embed_header_links_title_and_author() {
+        let listing = test_listing(5, "desc");
+        let indices: Vec<usize> = (0..5).collect();
+        let html = render_component_html(&listing, &indices, 1, "localhost:3000", &test_config());
+        let (_, json) = extract_component_payload(&html);
+        let header = json["component"]["components"][0]["content"]
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            header,
+            "**[Test title](https://www.pixiv.net/en/artworks/1)** by [Author](https://www.pixiv.net/users/123)"
+        );
     }
 
     #[test]
