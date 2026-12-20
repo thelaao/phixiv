@@ -200,6 +200,8 @@ pub fn render_component_html(
     .expect("failed to render component template")
 }
 
+// Discord component embed payload reference:
+// https://docs.discord.com/developers/link-previews/component-embeds.md
 fn build_component_json(
     listing: &Listing,
     gallery_image_urls: &[String],
@@ -215,53 +217,48 @@ fn build_component_json(
         title_link
     } else {
         format!(
-            "{} by [{}](https://www.pixiv.net/users/{})",
+            "{}\nby [{}](https://www.pixiv.net/users/{})",
             title_link,
             escape_markdown_link_text(&listing.author_name),
             listing.author_id
         )
     };
-    let footer = format!("-# {}", config.provider_name);
+    let footer = format!(
+        "-# [{}]({})",
+        escape_markdown_link_text(&config.provider_name),
+        config.provider_url
+    );
 
-    let mut items: Vec<Value> = gallery_image_urls
+    let items: Vec<Value> = gallery_image_urls
         .iter()
         .map(|url| json!({ "media": { "url": url } }))
         .collect();
 
-    let serialize = |items: &[Value], description: Option<&str>, footer: Option<&str>| {
-        serialize_component_payload(&header, description, items, footer)
+    let serialize = |description: Option<&str>| {
+        serialize_component_payload(&header, description, &items, Some(&footer))
     };
 
-    let description = Some(description);
-    let full = serialize(&items, description, Some(&footer));
+    let full = serialize(Some(description));
     if full.len() <= COMPONENT_EMBED_MAX_BYTES {
         return full;
     }
 
-    let without_footer = serialize(&items, description, None);
-    if without_footer.len() <= COMPONENT_EMBED_MAX_BYTES {
-        return without_footer;
-    }
-
-    let without_description = serialize(&items, None, Some(&footer));
-    if without_description.len() <= COMPONENT_EMBED_MAX_BYTES {
-        return without_description;
-    }
-
-    let minimal = serialize(&items, None, None);
-    if minimal.len() <= COMPONENT_EMBED_MAX_BYTES {
-        return minimal;
-    }
-
-    while items.len() > 1 {
-        items.pop();
-        let truncated = serialize(&items, None, None);
-        if truncated.len() <= COMPONENT_EMBED_MAX_BYTES {
-            return truncated;
+    // Truncate the description on a char boundary so the component payload fits
+    // Discord's byte limit.
+    let max_chars = description.chars().count();
+    let mut lo = 0;
+    let mut hi = max_chars;
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2;
+        let prefix = description.chars().take(mid).collect::<String>();
+        if serialize(Some(&prefix)).len() <= COMPONENT_EMBED_MAX_BYTES {
+            lo = mid;
+        } else {
+            hi = mid - 1;
         }
     }
-
-    serialize(&items, None, None)
+    let prefix = description.chars().take(lo).collect::<String>();
+    serialize(Some(&prefix))
 }
 
 fn serialize_component_payload(
@@ -436,8 +433,18 @@ mod tests {
             .unwrap();
         assert_eq!(
             header,
-            "**[Test title](https://www.pixiv.net/en/artworks/1)** by [Author](https://www.pixiv.net/users/123)"
+            "**[Test title](https://www.pixiv.net/en/artworks/1)**\nby [Author](https://www.pixiv.net/users/123)"
         );
+    }
+
+    #[test]
+    fn component_embed_footer_links_provider() {
+        let listing = test_listing(2, "desc");
+        let html = render_component_html(&listing, &[0, 1], "localhost:3000", &test_config());
+        let (_, json) = extract_component_payload(&html);
+        let comps = json["component"]["components"].as_array().unwrap();
+        let footer = comps.last().unwrap()["content"].as_str().unwrap();
+        assert_eq!(footer, "-# [phixiv](https://github.com/thelaao/phixiv)");
     }
 
     #[test]
@@ -450,6 +457,12 @@ mod tests {
         assert_eq!(json["component"]["type"], 17);
         let comps = json["component"]["components"].as_array().unwrap();
         assert!(comps.iter().any(|c| c["type"] == 12));
+        assert_eq!(comps.len(), 4);
+        assert!(comps[1]["content"].as_str().unwrap().len() > 0);
+        assert_eq!(
+            comps.last().unwrap()["content"],
+            "-# [phixiv](https://github.com/thelaao/phixiv)"
+        );
         assert!(!raw.contains('<'));
         assert!(!raw.contains('>'));
     }
