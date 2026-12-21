@@ -3,6 +3,7 @@ use serde_json::{json, Value};
 use crate::activity_id::ActivityId;
 use crate::config::MAX_EMBED_ACTIVITY;
 use crate::listing::Listing;
+use crate::text::{escape_html, sanitize_html};
 
 pub fn build_activity(listing: &Listing, activity: ActivityId, host: &str) -> Value {
     let len = listing.image_proxy_urls.len();
@@ -55,11 +56,13 @@ pub fn build_activity(listing: &Listing, activity: ActivityId, host: &str) -> Va
     let mut parts = vec![
         format!(
             r#"<strong><a href="{}">{}</a></strong>"#,
-            listing.url, listing.title
+            escape_html(&listing.url),
+            escape_html(&listing.title)
         ),
         format!(
             r#"by <a href="https://www.pixiv.net/users/{}">{}</a>"#,
-            listing.author_id, listing.author_name
+            escape_html(&listing.author_id),
+            escape_html(&listing.author_name)
         ),
     ];
     if listing.ai_generated {
@@ -70,9 +73,9 @@ pub fn build_activity(listing: &Listing, activity: ActivityId, host: &str) -> Va
     if host.starts_with("c.") {
         parts.push(String::new());
     } else {
-        parts.push(listing.description.clone());
+        parts.push(sanitize_html(&listing.description));
     }
-    parts.push(listing.tag_string.clone());
+    parts.push(escape_html(&listing.tag_string));
 
     let content = parts
         .into_iter()
@@ -128,4 +131,55 @@ pub fn build_activity(listing: &Listing, activity: ActivityId, host: &str) -> Va
         "card": null,
         "poll": null
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::activity_id::ActivityId;
+    use chrono::Utc;
+
+    #[test]
+    fn activity_content_escapes_metadata_and_sanitizes_description() {
+        let listing = Listing {
+            image_proxy_urls: vec!["https://example.test/i/img_0.jpg".to_owned()],
+            title: r#""><script>alert(1)</script>"#.to_owned(),
+            ai_generated: false,
+            description: r#"<strong>ok</strong><script>evil()</script><a href="/jump.php?javascript%3Aalert(1)">bad</a><a href="https://example.com/" target="_blank">good</a>"#.to_owned(),
+            tag_string: r#"#<img src=x onerror=alert(1)>"#.to_owned(),
+            url: r#"https://www.pixiv.net/en/artworks/1" onclick="alert(1)"#.to_owned(),
+            author_name: r#"A & <b>B</b>"#.to_owned(),
+            author_id: r#"12" onmouseover="alert(1)"#.to_owned(),
+            profile_image_url: None,
+            create_date: Utc::now(),
+            language: "en".to_owned(),
+            tl: false,
+            clean_illust_id: "1".to_owned(),
+            is_ugoira: false,
+        };
+        let activity = ActivityId {
+            offset_end: 0,
+            tl: false,
+            language_id: 1,
+            illust_id: 1,
+            index: 0,
+        };
+
+        let body = build_activity(&listing, activity, "localhost:3000");
+        let content = body["content"].as_str().unwrap();
+        assert!(!content.contains("<script"));
+        assert!(!content.contains("javascript:"));
+        assert!(!content.contains(r#"" onclick=""#));
+        assert!(!content.contains(r#"" onmouseover=""#));
+        assert!(content.contains("&quot; onclick=&quot;"));
+        assert!(content.contains("&quot; onmouseover=&quot;"));
+        assert!(content.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+        assert!(content.contains("evil()"));
+        assert!(content.contains("bad"));
+        assert!(content.contains("<strong>ok</strong>"));
+        assert!(content.contains(r#"<a href="https://example.com/">good</a>"#));
+        assert!(!content.contains("target="));
+        assert!(content.contains("&amp;"));
+        assert!(content.contains("&lt;img"));
+    }
 }

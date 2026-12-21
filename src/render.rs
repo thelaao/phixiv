@@ -466,4 +466,36 @@ mod tests {
         assert!(!raw.contains('<'));
         assert!(!raw.contains('>'));
     }
+
+    #[test]
+    fn template_and_component_descriptions_strip_html_tags() {
+        let listing = test_listing(
+            2,
+            r#"<strong>bold</strong><script>evil()</script><a href="/jump.php?javascript%3Aalert(1)">bad</a><a href="https://example.com/">good</a><img src=x onerror=alert(1)>"#,
+        );
+        let standard = render_html(&listing, Some(0), None, "localhost:3000", &test_config());
+        let description_line = standard
+            .lines()
+            .find(|line| line.contains(r#"property="og:description""#))
+            .unwrap();
+        assert!(description_line.contains("bold"));
+        assert!(description_line.contains("evil()"));
+        assert!(description_line.contains("bad"));
+        assert!(description_line.contains("good"));
+        assert!(!description_line.contains("<strong"));
+        assert!(!description_line.contains("<script"));
+        assert!(!description_line.contains("<a "));
+        assert!(!description_line.contains("<img"));
+        assert!(!description_line.contains("javascript:"));
+
+        let component = render_component_html(&listing, &[0, 1], "localhost:3000", &test_config());
+        let (_, json) = extract_component_payload(&component);
+        let description = json["component"]["components"][1]["content"]
+            .as_str()
+            .unwrap();
+        assert!(description.contains("bold"));
+        assert!(!description.contains("<strong"));
+        assert!(!description.contains("<script"));
+        assert!(!description.contains("javascript:"));
+    }
 }

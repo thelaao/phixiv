@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+ammonia = "4.2.6"
 askama = "0.16.1"
 axum = "0.8"
 bytes = "1"
@@ -11,6 +12,7 @@ cached = "4.2.0"
 chrono = "0.4"
 dotenvy = "0.15"
 futures-util = { version = "0.3", default-features = false, features = ["alloc", "std"] }
+html-escape = "0.3.1"
 isbot = "0.1"
 percent-encoding = "2"
 regex = "1"

@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 
 use crate::config::Config;
 use crate::error::AppError;
-use crate::text::fix_jump_links;
+use crate::text::sanitize_html;
 
 #[derive(Debug, Deserialize)]
 pub struct AjaxResponse {
@@ -212,7 +212,7 @@ impl Listing {
         } else {
             body.description.as_str()
         };
-        let description = fix_jump_links(raw_description);
+        let description = sanitize_html(raw_description);
 
         let mut url = body.extra_data.meta.canonical.clone();
         if raw_image_index != 0 {

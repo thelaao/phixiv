@@ -30,213 +30,84 @@ pub fn percent_encode_component(input: &str) -> String {
     out
 }
 
+fn safe_http_url(raw: &str) -> Option<String> {
+    let parsed = url::Url::parse(raw.trim()).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return None;
+    }
+    Some(parsed.to_string())
+}
+
 pub fn fix_jump_links(input: &str) -> String {
     static JUMP_RE: OnceLock<Regex> = OnceLock::new();
-    let re = JUMP_RE.get_or_init(|| Regex::new(r#"href="/jump\.php\?([^"]*)""#).unwrap());
+    let re = JUMP_RE
+        .get_or_init(|| Regex::new(r#"(?i)href\s*=\s*["']/jump\.php\?([^"']*)["']"#).unwrap());
     re.replace_all(input, |caps: &regex::Captures| {
         let decoded = percent_decode_str(&caps[1]).decode_utf8_lossy();
-        format!(r#"href="{decoded}""#)
+        match safe_http_url(&decoded) {
+            Some(url) => format!(r#"href="{}""#, escape_html(&url)),
+            None => r#"href="""#.to_owned(),
+        }
     })
     .into_owned()
 }
 
-struct PairedMatch {
-    tag: String,
-    before: String,
-    inner: String,
-    after: String,
+fn drop_hrefless_anchors(html: &str) -> String {
+    static ANCHOR_RE: OnceLock<Regex> = OnceLock::new();
+    let re = ANCHOR_RE.get_or_init(|| Regex::new(r#"(?s)<a(\s[^>]*)?>(.*?)</a>"#).unwrap());
+    re.replace_all(html, |caps: &regex::Captures| {
+        let attrs = caps.get(1).map_or("", |attr| attr.as_str());
+        if attrs.contains(r#"href=""#) {
+            caps[0].to_owned()
+        } else {
+            caps.get(2)
+                .map_or(String::new(), |inner| inner.as_str().to_owned())
+        }
+    })
+    .into_owned()
+}
+
+/// Sanitize a Pixiv artwork description for use as HTML.
+///
+/// Preserves only `a`, `strong`, `i`, `s`, and `br` tags. Other tags are
+/// removed while keeping their text content. Links must point to an absolute
+/// `http://` or `https://` URL; otherwise the anchor tag is removed and only
+/// its content is kept.
+pub fn sanitize_html(input: &str) -> String {
+    use std::collections::{HashMap, HashSet};
+
+    let fixed = fix_jump_links(input);
+    let mut builder = ammonia::Builder::default();
+    builder
+        .tags(HashSet::from(["a", "strong", "i", "s", "br"]))
+        .generic_attributes(HashSet::new())
+        .tag_attributes(HashMap::from([("a", HashSet::from(["href"]))]))
+        .url_schemes(HashSet::from(["http", "https"]))
+        .url_relative(ammonia::UrlRelative::Deny)
+        .link_rel(None)
+        .clean_content_tags(HashSet::new());
+    let cleaned = builder.clean(&fixed).to_string();
+    drop_hrefless_anchors(&cleaned)
 }
 
 pub fn extract_inner_text(html: &str) -> String {
-    let mut output = String::new();
-    let mut stack = vec![html.to_owned()];
-
-    while let Some(segment) = stack.pop() {
-        if let Some(found) = find_paired_tag(&segment) {
-            output.push_str(&found.before);
-            // LIFO: push `after` first, then `inner`, so `inner` is processed next.
-            stack.push(found.after);
-            if found.tag == "a" {
-                stack.push(format!(" {} ", found.inner));
-            } else {
-                stack.push(found.inner);
-            }
-        } else {
-            output.push_str(&segment);
-        }
-    }
-
     static BR_RE: OnceLock<Regex> = OnceLock::new();
-    let br_re = BR_RE.get_or_init(|| Regex::new(r"<br\s*/?>").unwrap());
-    let joined = br_re
-        .split(&output)
+    static ANCHOR_RE: OnceLock<Regex> = OnceLock::new();
+    static TAG_RE: OnceLock<Regex> = OnceLock::new();
+
+    let br_re = BR_RE.get_or_init(|| Regex::new(r"(?i)<br\s*/?>").unwrap());
+    let anchor_re = ANCHOR_RE.get_or_init(|| Regex::new(r"(?i)</?a(?:\s[^>]*)?>").unwrap());
+    let tag_re = TAG_RE.get_or_init(|| Regex::new(r"(?i)</?[a-z][^>]*>").unwrap());
+
+    let with_breaks = br_re.replace_all(html, "\n");
+    let with_anchor_spaces = anchor_re.replace_all(&with_breaks, " ");
+    let without_tags = tag_re.replace_all(&with_anchor_spaces, "");
+    let trimmed = without_tags
+        .split('\n')
         .map(str::trim)
         .collect::<Vec<_>>()
         .join("\n");
-
-    decode_html_entities(&joined)
-}
-
-fn find_paired_tag(input: &str) -> Option<PairedMatch> {
-    let mut search_from = 0usize;
-    while let Some(relative) = input[search_from..].find('<') {
-        let open_start = search_from + relative;
-        if let Some((tag, open_end)) = parse_open_tag(input, open_start) {
-            if let Some((close_start, close_end)) = find_close_tag(input, open_end, &tag) {
-                return Some(PairedMatch {
-                    before: input[..open_start].to_owned(),
-                    inner: input[open_end..close_start].to_owned(),
-                    after: input[close_end..].to_owned(),
-                    tag,
-                });
-            }
-        }
-        search_from = open_start + 1;
-    }
-    None
-}
-
-fn parse_open_tag(input: &str, start: usize) -> Option<(String, usize)> {
-    let rest = input.get(start + 1..)?;
-    let mut tag_end = None;
-    for (offset, ch) in rest.char_indices() {
-        if ch.is_whitespace() || ch == '>' {
-            tag_end = Some(start + 1 + offset);
-            break;
-        }
-    }
-    let tag_end = tag_end?;
-    if tag_end == start + 1 {
-        return None;
-    }
-    let tag = input[start + 1..tag_end].to_owned();
-    if tag.contains('>') {
-        return None;
-    }
-    let gt_offset = input[tag_end..].find('>')?;
-    Some((tag, tag_end + gt_offset + 1))
-}
-
-fn find_close_tag(input: &str, from: usize, tag: &str) -> Option<(usize, usize)> {
-    let mut search_from = from;
-    while let Some(relative) = input[search_from..].find("</") {
-        let close_start = search_from + relative;
-        let after_slash = close_start + 2;
-        let Some(remaining) = input.get(after_slash..) else {
-            break;
-        };
-        if let Some(after_tag) = remaining.strip_prefix(tag) {
-            let tag_end = after_slash + tag.len();
-            let mut cursor = tag_end;
-            while let Some(ch) = input[cursor..].chars().next() {
-                if ch.is_whitespace() {
-                    cursor += ch.len_utf8();
-                } else {
-                    break;
-                }
-            }
-            // Ensure `after_tag` starts with either whitespace or `>` (not a
-            // longer tag name such as `</abbr>` when looking for `</a>`).
-            let next_ok = after_tag.is_empty()
-                || after_tag
-                    .chars()
-                    .next()
-                    .map(|ch| ch.is_whitespace() || ch == '>')
-                    .unwrap_or(false);
-            if next_ok {
-                if let Some(gt) = input[cursor..].find('>') {
-                    if gt == 0 {
-                        return Some((close_start, cursor + 1));
-                    }
-                }
-            }
-        }
-        search_from = close_start + 1;
-    }
-    None
-}
-
-fn decode_html_entities(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = String::with_capacity(input.len());
-    let mut i = 0usize;
-
-    while i < bytes.len() {
-        if bytes[i] != b'&' {
-            let ch = input[i..].chars().next().unwrap();
-            out.push(ch);
-            i += ch.len_utf8();
-            continue;
-        }
-
-        if let Some((decoded, consumed)) = parse_entity(input, i) {
-            out.push_str(&decoded);
-            i += consumed;
-        } else {
-            out.push('&');
-            i += 1;
-        }
-    }
-
-    out
-}
-
-fn parse_entity(input: &str, amp: usize) -> Option<(String, usize)> {
-    let rest = &input[amp + 1..];
-
-    if let Some(named) = [
-        ("amp;", "&"),
-        ("lt;", "<"),
-        ("gt;", ">"),
-        ("quot;", "\""),
-        ("apos;", "'"),
-        ("nbsp;", " "),
-    ]
-    .iter()
-    .find(|(name, _)| rest.starts_with(name))
-    {
-        return Some((named.1.to_owned(), 1 + named.0.len()));
-    }
-
-    let after_hash = rest.strip_prefix('#')?;
-
-    let (body, is_hex, prefix_after_amp) = if let Some(stripped) = after_hash
-        .strip_prefix('x')
-        .or_else(|| after_hash.strip_prefix('X'))
-    {
-        (stripped, true, 2usize)
-    } else {
-        (after_hash, false, 1usize)
-    };
-
-    let digits_len = if is_hex {
-        body.bytes().take_while(|b| b.is_ascii_hexdigit()).count()
-    } else {
-        body.bytes().take_while(|b| b.is_ascii_digit()).count()
-    };
-
-    let after_digits = &body[digits_len..];
-    if !after_digits.starts_with(';') {
-        return None;
-    }
-
-    let total = 1 + prefix_after_amp + digits_len + 1;
-    let digits = &body[..digits_len];
-    let decoded = if digits.is_empty() {
-        String::new()
-    } else {
-        let parsed = if is_hex {
-            u32::from_str_radix(digits, 16)
-        } else {
-            digits.parse::<u32>()
-        };
-        match parsed.ok().and_then(char::from_u32) {
-            Some(ch) => ch.to_string(),
-            None => String::new(),
-        }
-    };
-
-    Some((decoded, total))
+    html_escape::decode_html_entities(&trimmed).into_owned()
 }
 
 #[cfg(test)]
@@ -244,41 +115,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn extracts_inner_text_like_legacy_implementation() {
-        let expected = vec![
-            "Caption: https://example.com/ a<NOT A TAG>",
-            "b_STRONG  I<x>I",
-            "S0",
-            "S1",
-            "https://example.com/",
-            "A More Com<>ple<x> One",
-        ]
-        .join("\n");
-        let result = extract_inner_text(
-            &[
-                "    Caption:",
-                r#"<a href="/jump.php?https%3A%2F%2Fexample.com%2F" target="_blank">https://example.com/</a>"#,
-                "a<NOT A TAG><br />b",
-                r#"<span style="color:#fff;">_</span >"#,
-                "<strong>STRONG</strong  >",
-                "<i>  I<x>I  </i>",
-                "<br >",
-                "<s>S0<br>S1</s>",
-                "<empty></empty    >",
-                r#"<br  /><a>https://example.com/</a><br  />"#,
-                "<strong>A<i> More </i>Com<>ple<x> <s>One</s></strong>",
-                "    ",
-            ]
-            .join(""),
+    fn extracts_text_from_sanitized_html() {
+        assert_eq!(
+            extract_inner_text(&sanitize_html(
+                "<strong>bold</strong><br /><i>italic</i> &amp; <s>strike</s>"
+            )),
+            "bold\nitalic & strike"
         );
-        assert_eq!(expected, result);
+        assert_eq!(
+            extract_inner_text(&sanitize_html(
+                r#"<a href="/jump.php?https%3A%2F%2Fexample.com%2F">link</a>"#
+            )),
+            "link"
+        );
     }
 
     #[test]
     fn decodes_numeric_and_named_entities() {
         assert_eq!(
-            extract_inner_text("a&#44; b&#x2F;c &amp; &lt; &gt; &quot; &apos; x&nbsp;y &#x110000;"),
-            "a, b/c & < > \" ' x y "
+            extract_inner_text(&sanitize_html(
+                "a&#44; b&#x2F;c &amp; &lt; &gt; &quot; &apos;"
+            )),
+            "a, b/c & < > \" '"
         );
     }
 
@@ -289,9 +147,46 @@ mod tests {
             r#"<a href="https://example.com/">x</a>"#
         );
         assert_eq!(
+            fix_jump_links(r#"<a href="/jump.php?javascript%3Aalert(1)">x</a>"#),
+            r#"<a href="">x</a>"#
+        );
+        assert_eq!(
             escape_html("<a href='x'>&\"</a>"),
             "&lt;a href=&#x27;x&#x27;&gt;&amp;&quot;&lt;/a&gt;"
         );
         assert_eq!(percent_encode_component("a b&c/d"), "a%20b%26c%2Fd");
+    }
+
+    #[test]
+    fn sanitizes_description_html_and_links() {
+        let sanitized = sanitize_html(
+            r#"<b>bold</b><script>alert("x")</script><a href="/jump.php?javascript%3Aalert(1)">bad</a><a href="https://example.com/?a=1&amp;b=2" onclick="x">good</a><img src=x onerror=alert(1)><span style="color:#f5ca53;background:url(javascript:alert(1))">c</span>"#,
+        );
+        assert_eq!(
+            sanitized,
+            r#"boldalert("x")bad<a href="https://example.com/?a=1&amp;b=2">good</a>c"#
+        );
+
+        let escaped = sanitize_html(
+            r#"<a href="/jump.php?https%3A%2F%2Fexample.com%2F%3Fq%3D%22x" target="_blank">link</a>"#,
+        );
+        assert!(escaped.contains(r#"href="https://example.com/?q="#));
+        assert!(!escaped.contains("\"x\""));
+        assert!(!escaped.contains("target"));
+        assert!(!escaped.contains("<script"));
+    }
+
+    #[test]
+    fn preserves_pixiv_description_tags() {
+        let description = r#"I Love Ran samaaa<br /><br /><strong><span style="color:#f5ca53;"> Please support me &#39;~&#39;...<br /><br /></span></strong>&#9733;Patreon / <strong><a href="/jump.php?https%3A%2F%2Fwww.patreon.com%2FOwner1657" target="_blank">https://www.patreon.com/Owner1657</a></strong>"#;
+        let sanitized = sanitize_html(description);
+        assert!(!sanitized.contains("<span"));
+        assert!(!sanitized.contains("style"));
+        assert!(sanitized.contains(
+            r#"<a href="https://www.patreon.com/Owner1657">https://www.patreon.com/Owner1657</a>"#
+        ));
+        assert!(sanitized.contains("<br"));
+        assert!(!sanitized.contains("jump.php"));
+        assert_eq!(sanitize_html(&sanitized), sanitized);
     }
 }
