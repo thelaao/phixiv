@@ -34,7 +34,7 @@ use tracing::Level;
 use tracing_subscriber::EnvFilter;
 
 use crate::activity::build_activity;
-use crate::activity_id::ActivityId;
+use crate::activity_id::{normalize_language, ActivityId, DEFAULT_LANGUAGE};
 use crate::config::{Config, MAX_EMBED_ACTIVITY};
 use crate::error::AppError;
 use crate::extractors::{Host, UserAgent};
@@ -174,7 +174,7 @@ struct InfoResponse {
 }
 
 async fn api_info_handler(Query(query): Query<InfoQuery>) -> Json<InfoResponse> {
-    let language = query.language.unwrap_or_else(|| "jp".to_owned());
+    let language = normalize_language(query.language.as_deref().unwrap_or(DEFAULT_LANGUAGE));
     let message = format!(
         "The phixiv API is no longer available, you can call the Pixiv API directly, it has the same information. Example: https://www.pixiv.net/ajax/illust/{}?lang={}",
         query.id, language
@@ -399,11 +399,11 @@ async fn artwork_embed(
     page: Option<String>,
     tl: bool,
 ) -> Result<Response, AppError> {
+    let requested_language = language.as_deref().map(normalize_language);
     if state.config.bot_filtering {
         let bots = isbot::Bots::default();
         if !bots.is_bot(user_agent) {
-            let prefix = language
-                .as_deref()
+            let prefix = requested_language
                 .map(|language| format!("/{language}"))
                 .unwrap_or_default();
             let mut location = format!("https://www.pixiv.net{prefix}/artworks/{id}");
@@ -416,18 +416,18 @@ async fn artwork_embed(
     }
 
     let raw_index_string = page.or(path_image_index);
-    let language = language.unwrap_or_else(|| "jp".to_owned());
+    let language = requested_language.unwrap_or(DEFAULT_LANGUAGE);
     let parsed_index = match raw_index_string.as_deref() {
         Some(value) => ParsedImageIndex::parse(value)?,
         None => ParsedImageIndex::default_single(),
     };
 
     let clean_id = leading_numeric(&id);
-    let response = fetch_ajax_illust(state, &clean_id, &language).await?;
+    let response = fetch_ajax_illust(state, &clean_id, language).await?;
     let listing = Listing::from_response(
         &response,
         &clean_id,
-        &language,
+        language,
         tl,
         parsed_index.raw_start,
         host,

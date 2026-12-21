@@ -1,3 +1,6 @@
+pub const DEFAULT_LANGUAGE: &str = "jp";
+pub const LANGUAGES: [&str; 5] = ["jp", "en", "zh", "zh_tw", "ko"];
+
 #[derive(Debug, Clone, Copy)]
 pub struct ActivityId {
     pub offset_end: u8,
@@ -30,24 +33,25 @@ impl ActivityId {
     }
 
     pub fn language(&self) -> &'static str {
-        match self.language_id {
-            0 => "jp",
-            1 => "en",
-            2 => "zh",
-            3 => "zh_tw",
-            4 => "ko",
-            _ => "jp",
-        }
+        LANGUAGES
+            .get(self.language_id as usize)
+            .copied()
+            .unwrap_or(DEFAULT_LANGUAGE)
     }
 }
 
 pub fn language_id(language: &str) -> u8 {
-    match language {
-        "jp" => 0,
-        "en" => 1,
-        "zh" => 2,
-        "zh_tw" => 3,
-        "ko" => 4,
-        _ => 0,
-    }
+    LANGUAGES
+        .iter()
+        .position(|&candidate| candidate == language)
+        .unwrap_or(0) as u8
+}
+
+/// Normalize user-provided languages to the supported set, falling back to
+/// Japanese for unknown values.
+pub fn normalize_language(language: &str) -> &'static str {
+    LANGUAGES
+        .get(language_id(language) as usize)
+        .copied()
+        .unwrap_or(DEFAULT_LANGUAGE)
 }

@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use cached::ShardedLruCache;
 use reqwest::Client;
@@ -7,6 +7,10 @@ use reqwest::Client;
 use crate::config::Config;
 
 pub const CACHE_CAPACITY: usize = 1024;
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const READ_TIMEOUT: Duration = Duration::from_secs(10);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug)]
 pub struct CachedUpstream {
@@ -24,6 +28,9 @@ pub struct AppState {
 impl AppState {
     pub fn new(config: Config) -> Self {
         let client = Client::builder()
+            .connect_timeout(CONNECT_TIMEOUT)
+            .read_timeout(READ_TIMEOUT)
+            .timeout(REQUEST_TIMEOUT)
             .build()
             .expect("failed to construct HTTP client");
 
@@ -31,7 +38,7 @@ impl AppState {
             config,
             client,
             // In-memory bounded LRU cache from the `cached` crate. Keys are
-            // only (clean illust id, language).
+            // only (clean illust id, normalized language).
             cache: ShardedLruCache::new(CACHE_CAPACITY),
             cookie_cursor: AtomicUsize::new(0),
         }
