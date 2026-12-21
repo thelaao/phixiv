@@ -32,6 +32,7 @@ use tower_http::{
 };
 use tracing::Level;
 use tracing_subscriber::EnvFilter;
+use url::Url;
 
 use crate::activity::build_activity;
 use crate::activity_id::{normalize_language, ActivityId, DEFAULT_LANGUAGE};
@@ -202,38 +203,56 @@ struct MemberIllustParams {
     illust_id: String,
 }
 
-fn leading_numeric(input: &str) -> String {
-    input.chars().take_while(|ch| ch.is_ascii_digit()).collect()
+const MAX_INDEX_LIST_TOKENS: usize = 10;
+const MAX_ARTWORK_ID_LEN: usize = 20;
+
+fn validate_artwork_id(id: &str) -> Result<String, AppError> {
+    let digits_end = id
+        .bytes()
+        .position(|byte| !byte.is_ascii_digit())
+        .unwrap_or(id.len());
+    let clean_id = &id[..digits_end];
+    if clean_id.is_empty()
+        || clean_id.len() > MAX_ARTWORK_ID_LEN
+        || clean_id.bytes().all(|byte| byte == b'0')
+    {
+        return Err(AppError::msg("invalid artwork id"));
+    }
+    Ok(clean_id.to_owned())
 }
 
 /// Extract the first requested image index for redirect fragments, e.g.
 /// `1,3,2` -> `1`, `1-4` -> `1`.
 fn first_image_index(value: &str) -> Option<usize> {
     let token = value.split(',').next()?.trim();
-    leading_numeric(token).parse::<usize>().ok()
+    parse_image_index(token).ok().map(|(start, _)| start)
 }
 
-fn parse_image_index(input: &str) -> Result<(usize, Option<usize>), AppError> {
+fn parse_image_index_prefix(input: &str) -> Result<(usize, Option<usize>, usize), AppError> {
     let bytes = input.as_bytes();
-    let mut pos = 0usize;
-    while pos < bytes.len() && bytes[pos].is_ascii_digit() {
-        pos += 1;
-    }
-    let start = input[..pos].parse::<usize>()?;
-
-    let mut cursor = pos;
-    while cursor < bytes.len() && bytes[cursor] == b'-' {
-        cursor += 1;
-    }
-    let end_start = cursor;
+    let mut cursor = 0usize;
     while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
         cursor += 1;
     }
-    let end = if cursor > end_start {
-        Some(input[end_start..cursor].parse::<usize>()?)
-    } else {
-        None
-    };
+    if cursor == 0 {
+        return Err(AppError::msg("invalid image index"));
+    }
+    let start = input[..cursor].parse::<usize>()?;
+
+    let mut end = None;
+    if cursor + 1 < bytes.len() && bytes[cursor] == b'-' && bytes[cursor + 1].is_ascii_digit() {
+        let end_start = cursor + 1;
+        cursor = end_start;
+        while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
+            cursor += 1;
+        }
+        end = Some(input[end_start..cursor].parse::<usize>()?);
+    }
+    Ok((start, end, cursor))
+}
+
+fn parse_image_index(input: &str) -> Result<(usize, Option<usize>), AppError> {
+    let (start, end, _) = parse_image_index_prefix(input)?;
     Ok((start, end))
 }
 
@@ -256,17 +275,22 @@ impl ParsedImageIndex {
         }
     }
 
-    fn parse(input: &str) -> Result<Self, AppError> {
+    fn parse(input: &str) -> Self {
         if input.contains(',') {
             let mut list_tokens = Vec::new();
             let mut requested_count = 0usize;
             let mut first_start = None;
             for token in input.split(',') {
+                if list_tokens.len() >= MAX_INDEX_LIST_TOKENS {
+                    break;
+                }
                 let token = token.trim();
                 if token.is_empty() {
-                    continue;
+                    break;
                 }
-                let (start, end) = parse_image_index(token)?;
+                let Ok((start, end, consumed)) = parse_image_index_prefix(token) else {
+                    break;
+                };
                 if first_start.is_none() {
                     first_start = Some(start);
                 }
@@ -276,30 +300,35 @@ impl ParsedImageIndex {
                 };
                 requested_count = requested_count.saturating_add(count);
                 list_tokens.push((start, end));
+                if consumed != token.len() {
+                    break;
+                }
             }
             if list_tokens.is_empty() {
-                return Err(parse_image_index("").unwrap_err());
+                return Self::default_single();
             }
-            Ok(Self {
+            Self {
                 raw_start: first_start.unwrap_or(0),
                 raw_end: None,
                 list_tokens: Some(list_tokens),
                 force_component: true,
                 requested_count,
-            })
+            }
         } else {
-            let (start, end) = parse_image_index(input)?;
+            let Ok((start, end)) = parse_image_index(input) else {
+                return Self::default_single();
+            };
             let requested_count = match end {
                 Some(end) if end >= start => end.saturating_sub(start).saturating_add(1),
                 _ => 1,
             };
-            Ok(Self {
+            Self {
                 raw_start: start,
                 raw_end: end,
                 list_tokens: None,
                 force_component: false,
                 requested_count,
-            })
+            }
         }
     }
 
@@ -418,11 +447,11 @@ async fn artwork_embed(
     let raw_index_string = page.or(path_image_index);
     let language = requested_language.unwrap_or(DEFAULT_LANGUAGE);
     let parsed_index = match raw_index_string.as_deref() {
-        Some(value) => ParsedImageIndex::parse(value)?,
+        Some(value) => ParsedImageIndex::parse(value),
         None => ParsedImageIndex::default_single(),
     };
 
-    let clean_id = leading_numeric(&id);
+    let clean_id = validate_artwork_id(&id)?;
     let response = fetch_ajax_illust(state, &clean_id, language).await?;
     let listing = Listing::from_response(
         &response,
@@ -494,15 +523,56 @@ async fn activity_status_handler(
     Ok(Json(body).into_response())
 }
 
+fn validate_proxy_path_component(component: &str) -> Result<(), AppError> {
+    if component.is_empty()
+        || component == "."
+        || component == ".."
+        || component
+            .chars()
+            .any(|ch| ch.is_control() || matches!(ch, '/' | '\\' | '?' | '#'))
+    {
+        return Err(AppError::msg("invalid proxy path"));
+    }
+    Ok(())
+}
+
+fn build_proxy_url(pximg_base: &str, path_first: &str, path_rest: &str) -> Result<Url, AppError> {
+    validate_proxy_path_component(path_first)?;
+
+    let path_rest = path_rest.strip_prefix('/').unwrap_or(path_rest);
+    if path_rest.is_empty() {
+        return Err(AppError::msg("invalid proxy path"));
+    }
+    let rest_segments = path_rest.split('/').collect::<Vec<_>>();
+    for segment in &rest_segments {
+        validate_proxy_path_component(segment)?;
+    }
+
+    let mut url = Url::parse(pximg_base).map_err(|error| AppError::msg(error.to_string()))?;
+    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+        return Err(AppError::msg("invalid PXIMG_BASE"));
+    }
+    {
+        let mut segments = url
+            .path_segments_mut()
+            .map_err(|_| AppError::msg("invalid PXIMG_BASE"))?;
+        segments.pop_if_empty();
+        segments.push(path_first);
+        for segment in rest_segments {
+            segments.push(segment);
+        }
+    }
+    Ok(url)
+}
+
 async fn proxy_handler(
     State(state): State<Arc<AppState>>,
     Path((path_first, path_rest)): Path<(String, String)>,
 ) -> Result<Response, AppError> {
-    let path_rest = path_rest.strip_prefix('/').unwrap_or(&path_rest);
-    let url = format!("{}{}/{}", state.config.pximg_base, path_first, path_rest);
+    let url = build_proxy_url(&state.config.pximg_base, &path_first, &path_rest)?;
     let response = state
         .client
-        .get(&url)
+        .get(url)
         .header("App-Os", "iOS")
         .header("App-Os-Version", "14.6")
         .header(USER_AGENT, "PixivIOSApp/7.13.3 (iOS 14.6; iPhone13,2)")
@@ -553,9 +623,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn comma_index_lists_skip_empty_tokens() {
-        for input in ["1,3,", "1,,3", "1, , 3", ",1,3,", "1,3"] {
-            let parsed = ParsedImageIndex::parse(input).unwrap();
+    fn comma_index_lists_stop_at_invalid_or_empty_tokens() {
+        for input in ["1,3,", "1,3"] {
+            let parsed = ParsedImageIndex::parse(input);
             assert!(parsed.uses_component_embed());
             assert_eq!(
                 parsed.resolve_selected_indices(5),
@@ -563,20 +633,71 @@ mod tests {
                 "input={input}"
             );
         }
-        assert!(ParsedImageIndex::parse(",,").is_err());
-        assert!(ParsedImageIndex::parse("").is_err());
+        for input in ["1,,3", "1, , 3"] {
+            let parsed = ParsedImageIndex::parse(input);
+            assert!(parsed.uses_component_embed());
+            assert_eq!(parsed.resolve_selected_indices(5), vec![0], "input={input}");
+        }
+        let parsed = ParsedImageIndex::parse("1,2a,3");
+        assert_eq!(parsed.resolve_selected_indices(5), vec![0, 1]);
+        for input in [",,", ",1,3,", ""] {
+            let parsed = ParsedImageIndex::parse(input);
+            assert_eq!(parsed.raw_start, 0, "input={input}");
+            assert_eq!(parsed.raw_end, None, "input={input}");
+            assert_eq!(parsed.resolve_selected_indices(5), vec![0], "input={input}");
+        }
+    }
+
+    #[test]
+    fn comma_index_lists_limit_tokens_to_ten() {
+        let input = (1..=12)
+            .map(|index| index.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let parsed = ParsedImageIndex::parse(&input);
+        assert_eq!(
+            parsed.resolve_selected_indices(20),
+            (0..10).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn index_tokens_stop_at_trailing_or_malformed_characters() {
+        assert_eq!(parse_image_index("3-4a").unwrap(), (3, Some(4)));
+        assert_eq!(parse_image_index("1abc").unwrap(), (1, None));
+        assert_eq!(parse_image_index("1-2-3").unwrap(), (1, Some(2)));
+        assert_eq!(parse_image_index("1---2").unwrap(), (1, None));
+        assert_eq!(parse_image_index("1-").unwrap(), (1, None));
+        for input in ["-2", "abc", ""] {
+            let parsed = ParsedImageIndex::parse(input);
+            assert_eq!(parsed.raw_start, 0, "input={input}");
+            assert_eq!(parsed.raw_end, None, "input={input}");
+            assert_eq!(parsed.resolve_selected_indices(5), vec![0], "input={input}");
+        }
+        assert_eq!(parse_image_index("1-2").unwrap(), (1, Some(2)));
+    }
+
+    #[test]
+    fn artwork_ids_stop_at_trailing_characters_and_are_validated() {
+        assert_eq!(validate_artwork_id("12345").unwrap(), "12345");
+        assert_eq!(validate_artwork_id("153518173a").unwrap(), "153518173");
+        assert_eq!(validate_artwork_id("123abc").unwrap(), "123");
+        for input in ["", "0", "000", "abc"] {
+            assert!(validate_artwork_id(input).is_err(), "input={input}");
+        }
+        assert!(validate_artwork_id(&"1".repeat(21)).is_err());
     }
 
     #[test]
     fn standard_and_component_ranges_select_expected_images() {
-        let first = ParsedImageIndex::parse("1-10").unwrap();
+        let first = ParsedImageIndex::parse("1-10");
         assert!(first.uses_component_embed());
         assert_eq!(
             first.resolve_selected_indices(20),
             (0..10).collect::<Vec<_>>()
         );
 
-        let second = ParsedImageIndex::parse("11-20").unwrap();
+        let second = ParsedImageIndex::parse("11-20");
         assert!(second.uses_component_embed());
         assert_eq!(
             second.resolve_selected_indices(20),
@@ -585,10 +706,73 @@ mod tests {
     }
 
     #[test]
+    fn listed_artwork_and_index_cases_parse_without_error() {
+        let list = ParsedImageIndex::parse("1,2,3-4a");
+        assert_eq!(list.resolve_selected_indices(10), vec![0, 1, 2, 3]);
+
+        let range = ParsedImageIndex::parse("3-4a");
+        assert_eq!(range.raw_start, 3);
+        assert_eq!(range.raw_end, Some(4));
+        assert_eq!(range.resolve_selected_indices(10), vec![2, 3]);
+
+        assert_eq!(validate_artwork_id("153518173a").unwrap(), "153518173");
+    }
+
+    #[test]
+    fn documented_artwork_and_index_cases_parse_without_error() {
+        assert_eq!(validate_artwork_id("96083890||").unwrap(), "96083890");
+
+        let range = ParsedImageIndex::parse("1-4||");
+        assert_eq!(range.raw_start, 1);
+        assert_eq!(range.raw_end, Some(4));
+        assert_eq!(range.resolve_selected_indices(10), vec![0, 1, 2, 3]);
+
+        let tokens = ParsedImageIndex::parse("1,3,5||");
+        assert_eq!(tokens.resolve_selected_indices(10), vec![0, 2, 4]);
+
+        let ranges = ParsedImageIndex::parse("1-4,7-8||");
+        assert_eq!(ranges.resolve_selected_indices(10), vec![0, 1, 2, 3, 6, 7]);
+    }
+
+    #[test]
     fn redirect_fragment_uses_first_image_index() {
         assert_eq!(first_image_index("1,3,2"), Some(1));
         assert_eq!(first_image_index("1-4"), Some(1));
         assert_eq!(first_image_index(" 2, 4"), Some(2));
         assert_eq!(first_image_index("abc"), None);
+        assert_eq!(first_image_index("1abc"), Some(1));
+        assert_eq!(first_image_index("3-4a"), Some(3));
+    }
+
+    #[test]
+    fn proxy_url_preserves_origin_path_prefix_and_rejects_traversal() {
+        let base = "http://proxy:3000/i/";
+        let url = build_proxy_url(base, "c", "600x1200_90/img-master/img/a.jpg").unwrap();
+        assert_eq!(
+            url.as_str(),
+            "http://proxy:3000/i/c/600x1200_90/img-master/img/a.jpg"
+        );
+
+        let url = build_proxy_url("https://i.pximg.net", "img-master", "img/a.jpg").unwrap();
+        assert_eq!(url.as_str(), "https://i.pximg.net/img-master/img/a.jpg");
+
+        for (first, rest) in [
+            ("", "a"),
+            (".", "a"),
+            ("..", "a"),
+            ("c", ""),
+            ("c", "../a"),
+            ("c", "img/../a"),
+            ("c", "img/./a"),
+            ("c", "img//a"),
+            ("c", "img\\a"),
+            ("c", "img?a=1"),
+            ("c", "img#frag"),
+        ] {
+            assert!(
+                build_proxy_url(base, first, rest).is_err(),
+                "first={first:?} rest={rest:?}"
+            );
+        }
     }
 }
