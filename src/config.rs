@@ -41,8 +41,9 @@ impl Config {
 
         Self {
             port,
-            pximg_base: env::var("PXIMG_BASE")
-                .unwrap_or_else(|_| "https://i.pximg.net/".to_owned()),
+            pximg_base: with_trailing_slash(
+                env::var("PXIMG_BASE").unwrap_or_else(|_| "https://i.pximg.net/".to_owned()),
+            ),
             provider_name: env::var("PROVIDER_NAME").unwrap_or_else(|_| "phixiv".to_owned()),
             provider_url: env::var("PROVIDER_URL")
                 .unwrap_or_else(|_| "https://github.com/thelaao/phixiv".to_owned()),
@@ -60,5 +61,29 @@ impl Config {
             thumbnail_type: env::var("THUMBNAIL_TYPE").ok(),
             pixiv_cookies,
         }
+    }
+}
+
+fn with_trailing_slash(mut base: String) -> String {
+    if !base.ends_with('/') {
+        base.push('/');
+    }
+    base
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pximg_base_always_gets_a_trailing_slash() {
+        assert_eq!(
+            with_trailing_slash("https://i.pximg.net".to_owned()),
+            "https://i.pximg.net/"
+        );
+        assert_eq!(
+            with_trailing_slash("http://proxy:3000/i/".to_owned()),
+            "http://proxy:3000/i/"
+        );
     }
 }
